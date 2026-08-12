@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>task-loop dashboard</title>
+<style>
+  :root {
+    --bg: #14140f; --panel: #1c1c16; --line: #33322a; --text: #e8e4d6; --text-dim: #8c887a;
+    --amber: #e8a33d; --amber-dim: #6b5326; --green: #7fb069; --green-dim: #35422c;
+    --red: #d9695a; --red-dim: #4a2b26;
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:"SF Mono","JetBrains Mono",ui-monospace,Menlo,Consolas,monospace; font-size:13px; padding:32px; }
+  h1 { font-size:15px; font-weight:500; margin:0 0 4px; }
+  .sub { color:var(--text-dim); margin-bottom:20px; font-size:12px; }
+  select { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:4px; padding:4px 8px; font-family:inherit; font-size:12px; margin-bottom:20px; }
+  .grid { display:grid; grid-template-columns:300px 1fr; gap:24px; align-items:start; }
+  .panel { background:var(--panel); border:1px solid var(--line); border-radius:6px; padding:18px; }
+  .panel + .panel { margin-top:16px; }
+  .stat-row { display:flex; justify-content:space-between; margin-bottom:10px; font-size:12px; }
+  .stat-row span:first-child { color:var(--text-dim); }
+  .stat-row span:last-child { font-weight:500; }
+  .state-pill { display:inline-block; padding:3px 10px; border-radius:3px; font-size:11px; text-transform:uppercase; }
+  .state-running { background:var(--amber-dim); color:var(--amber); }
+  .state-complete { background:var(--green-dim); color:var(--green); }
+  .state-idle { background:#2a2a22; color:var(--text-dim); }
+  .state-stopped_needs_review, .state-stopped_mismatch { background:var(--red-dim); color:var(--red); }
+  .state-stopped_error, .state-stopped_max_iterations, .state-stopped_blocked { background:var(--red-dim); color:var(--red); }
+  .task-list { list-style:none; margin:0; padding:0; }
+  .task-list li { display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid var(--line); font-size:12px; }
+  .task-list li:last-child { border-bottom:none; }
+  .task-dot { width:8px; height:8px; border-radius:50%; flex-shrink:0; }
+  .task-dot.done { background:var(--green); }
+  .task-dot.todo, .task-dot.test_written { background:var(--text-dim); }
+  .task-dot.needs_review, .task-dot.blocked { background:var(--red); }
+  .task-title { flex:1; }
+  .task-title.done { color:var(--text-dim); text-decoration:line-through; }
+  .task-id { color:var(--text-dim); font-size:11px; }
+  .timeline { display:flex; flex-direction:column; gap:6px; }
+  .iter-row { display:grid; grid-template-columns:48px 90px 70px 90px 1fr; align-items:center; gap:10px; padding:9px 12px; background:var(--panel); border:1px solid var(--line); border-radius:6px; font-size:12px; cursor:pointer; }
+  .iter-row:hover { border-color:var(--amber-dim); }
+  .badge { padding:2px 7px; border-radius:3px; font-size:11px; text-align:center; }
+  .badge.pass { background:var(--green-dim); color:var(--green); }
+  .badge.fail { background:var(--red-dim); color:var(--red); }
+  .commit { color:var(--amber); font-size:11px; }
+  .task-attempted { color:var(--text-dim); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .detail { display:none; margin:4px 0 2px; padding:14px; background:#101008; border:1px solid var(--line); border-radius:6px; white-space:pre-wrap; font-size:11.5px; color:var(--text-dim); max-height:260px; overflow-y:auto; }
+  .detail.open { display:block; }
+  .empty { color:var(--text-dim); padding:20px; text-align:center; }
+  .flag { background:var(--red-dim); color:var(--red); padding:8px 12px; border-radius:6px; font-size:12px; margin-bottom:12px; }
+</style>
+</head>
+<body>
+
+<h1>task-loop dashboard</h1>
+<div class="sub" id="subhead">connecting…</div>
+<select id="run-select" onchange="refresh()"></select>
+
+<div id="flag-area"></div>
+
+<div class="grid">
+  <div>
+    <div class="panel">
+      <div class="stat-row"><span>state</span><span id="state-pill"><span class="state-pill state-idle">idle</span></span></div>
+      <div class="stat-row"><span>iteration</span><span id="stat-iter">0</span></div>
+      <div class="stat-row"><span>last update</span><span id="stat-updated">—</span></div>
+    </div>
+    <div class="panel">
+      <div class="sub" style="margin-bottom:10px;">task status (all runs)</div>
+      <ul class="task-list" id="task-list"></ul>
+    </div>
+  </div>
+  <div>
+    <div class="sub" style="margin-bottom:10px;">iteration timeline (click a row for detail)</div>
+    <div class="timeline" id="timeline"><div class="empty">waiting for status.json — start taskloop run</div></div>
+  </div>
+</div>
+
+<script>
+  const REFRESH_MS = 2000;
+  async function fetchJSON(path) {
+    const res = await fetch(path + '?t=' + Date.now());
+    if (!res.ok) throw new Error('not found: ' + path);
+    return res.json();
+  }
+  function fmtDuration(s) { return s < 60 ? s + 's' : Math.floor(s/60) + 'm ' + (s%60) + 's'; }
+  function escapeHtml(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+  function toggleDetail(n) { document.getElementById('detail-' + n).classList.toggle('open'); }
+
+  let knownRuns = [];
+
+  async function discoverRuns() {
+    // status.json tells us the currently-active run; we also probe a small range
+    // of run numbers so past runs stay browsable after they've finished.
+    const probe = [];
+    for (let i = 1; i <= 10; i++) probe.push(i);
+    const found = [];
+    for (const n of probe) {
+      try { await fetch(`logs/run-${n}/manifest.txt?t=${Date.now()}`).then(r => { if (r.ok) found.push(n); }); }
+      catch (e) {}
+    }
+    return found;
+  }
+
+  async function refresh() {
+    let status;
+    try { status = await fetchJSON('status.json'); }
+    catch (e) { document.getElementById('subhead').textContent = 'no status.json yet — run taskloop run'; return; }
+
+    if (knownRuns.length === 0) {
+      knownRuns = await discoverRuns();
+      if (knownRuns.length === 0) knownRuns = [status.run];
+      const sel = document.getElementById('run-select');
+      sel.innerHTML = knownRuns.map(n => `<option value="${n}" ${n === status.run ? 'selected' : ''}>run ${n}</option>`).join('');
+    }
+    const selectedRun = document.getElementById('run-select').value || status.run;
+
+    document.getElementById('subhead').textContent =
+      'run ' + status.run + ' · ' + JSON.stringify(status.status_counts);
+    document.getElementById('state-pill').innerHTML =
+      `<span class="state-pill state-${status.state}">${status.state.replace(/_/g,' ')}</span>`;
+    document.getElementById('stat-iter').textContent = status.iteration;
+    document.getElementById('stat-updated').textContent = status.updated_at.replace('T',' ').replace('Z',' UTC');
+
+    const flagArea = document.getElementById('flag-area');
+    if (status.state.startsWith('stopped_needs_review') || status.state === 'stopped_mismatch') {
+      flagArea.innerHTML = `<div class="flag">Loop stopped — human review needed. Check tasks.json for needs_review/blocked entries and progress.md for details.</div>`;
+    } else { flagArea.innerHTML = ''; }
+
+    let manifest = [];
+    try {
+      const txt = await (await fetch(`logs/run-${selectedRun}/manifest.txt?t=${Date.now()}`)).text();
+      manifest = txt.trim().split('\n').filter(Boolean).map(Number);
+    } catch (e) {}
+
+    if (manifest.length === 0) {
+      document.getElementById('timeline').innerHTML = '<div class="empty">no completed iterations in this run yet</div>';
+    } else {
+      const logs = await Promise.all(manifest.map(n =>
+        fetchJSON(`logs/run-${selectedRun}/iteration-${String(n).padStart(3,'0')}.json`).catch(() => null)));
+      const validLogs = logs.filter(Boolean).sort((a,b) => b.iteration - a.iteration);
+
+      document.getElementById('timeline').innerHTML = validLogs.map(log => {
+        const vr = log.verify_result || {};
+        const suitePassed = vr.results && vr.results.full_suite ? vr.results.full_suite.passed : null;
+        return (
+          '<div><div class="iter-row" onclick="toggleDetail(' + log.iteration + ')">' +
+          '<span class="task-attempted">#' + String(log.iteration).padStart(3,'0') + '</span>' +
+          '<span class="commit">' + log.task_id + '</span>' +
+          '<span class="badge ' + (suitePassed ? 'pass' : 'fail') + '">' + (suitePassed ? 'suite ok' : 'suite fail') + '</span>' +
+          '<span>' + fmtDuration(log.duration_seconds) + '</span>' +
+          '<span class="task-attempted">' + log.promise_signal + (log.orchestrator_mismatch ? ' — MISMATCH' : '') + '</span>' +
+          '</div><div class="detail" id="detail-' + log.iteration + '">' + escapeHtml(log.agent_output_tail || '') + '</div></div>'
+        );
+      }).join('');
+    }
+
+    try {
+      const tasks = await fetchJSON('tasks.json');
+      document.getElementById('task-list').innerHTML = tasks.map(t =>
+        `<li><span class="task-dot ${t.status}"></span><span class="task-title ${t.status}">${t.title}</span><span class="task-id">${t.id}</span></li>`
+      ).join('');
+    } catch (e) {}
+  }
+
+  refresh();
+  setInterval(refresh, REFRESH_MS);
+</script>
+</body>
+</html>

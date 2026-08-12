@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+#
+# taskloop — user-facing CLI for the task-loop system.
+# Run from inside the target project directory.
+
+set -uo pipefail
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(pwd)"
+SUBCOMMAND="${1:-}"
+shift || true
+
+usage() {
+  cat <<EOF
+Usage: taskloop <command> [options]
+
+Commands:
+  init              Run the stack-profile skill to write project.config.json
+  plan              Run the prd-to-tasks skill against PRD.md (or PRD-<n>.md for
+                    later rounds) to write/append to tasks.json. Stops for your review.
+  run [--max N]     Start the loop. Auto-detects the run number from tasks.json.
+                    Default max iterations: 30.
+  resume [--max N]  Same as run — safe to call again after resolving a needs_review
+                    or blocked task, since all state lives on disk.
+  report [--run N]  Run the reporter skill for the given run (default: latest).
+  dashboard         Print instructions for serving the visibility dashboard.
+
+Each command (other than run/resume/dashboard) prints the exact prompt to hand to
+your coding agent CLI -- this script does not call the agent directly for
+init/plan/report, since those are single-shot planning/reporting passes you should
+review, not an unattended loop.
+EOF
+}
+
+require_file() {
+  if [[ ! -f "$1" ]]; then
+    echo "Error: expected $1 in $PROJECT_DIR. $2" >&2
+    exit 1
+  fi
+}
+
+case "$SUBCOMMAND" in
+  init)
+    echo "Run this with your coding agent CLI, from $PROJECT_DIR:"
+    echo
+    echo '  claude -p "Use the stack-profile skill to detect this project'"'"'s' \
+         'stack and write project.config.json." --dangerously-skip-permissions'
+    echo
+    echo "Then review project.config.json before continuing, especially test_cmd."
+    ;;
+
+  plan)
+    prd_file="${1:-PRD.md}"
+    require_file "$prd_file" "Point taskloop at your PRD, e.g. 'taskloop plan PRD.md'."
+    echo "Run this with your coding agent CLI, from $PROJECT_DIR:"
+    echo
+    echo "  claude -p \"Use the prd-to-tasks skill on $prd_file to write or append to" \
+         "tasks.json. If tasks.json already exists, treat this as a new round and" \
+         "follow the subsequent-round planning steps.\" --dangerously-skip-permissions"
+    echo
+    echo "Review the resulting tasks.json -- especially any 'supersedes' flags --"
+    echo "before running 'taskloop run'."
+    ;;
+
+  run|resume)
+    max=30
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --max) max="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    require_file "tasks.json" "Run 'taskloop plan' first."
+    require_file "project.config.json" "Run 'taskloop init' first."
+    run_num="$(python3 -c "
+import json
+tasks = json.load(open('tasks.json'))
+incomplete = [t for t in tasks if t['status'] not in ('done',)]
+print(max((t.get('run', 1) for t in incomplete), default=max((t.get('run',1) for t in tasks), default=1)))
+")"
+    echo "Starting loop for run $run_num (max $max iterations)..."
+    "$SCRIPT_DIR/ralph.sh" "$PROJECT_DIR" "$run_num" "$max"
+    ;;
+
+  report)
+    run_num=""
+    while [[ $# -gt 0 ]]; do
+      case "$1" in
+        --run) run_num="$2"; shift 2 ;;
+        *) shift ;;
+      esac
+    done
+    require_file "tasks.json" "Nothing to report on yet."
+    if [[ -z "$run_num" ]]; then
+      run_num="$(python3 -c "
+import json
+tasks = json.load(open('tasks.json'))
+print(max((t.get('run', 1) for t in tasks), default=1))
+")"
+    fi
+    echo "Run this with your coding agent CLI, from $PROJECT_DIR:"
+    echo
+    echo "  claude -p \"Use the reporter skill to generate the audit report for run" \
+         "$run_num. Write it to reports/report-run-$run_num.md.\"" \
+         "--dangerously-skip-permissions"
+    ;;
+
+  dashboard)
+    echo "In a second terminal, from $PROJECT_DIR:"
+    echo "  python3 -m http.server 8000"
+    echo "Then open: http://localhost:8000/dashboard.html"
+    echo "(dashboard.html and its assets are copied here by 'taskloop init' the first time -- copy them from the task-loop-skills orchestrator/ folder if missing.)"
+    ;;
+
+  *)
+    usage
+    exit 1
+    ;;
+esac
