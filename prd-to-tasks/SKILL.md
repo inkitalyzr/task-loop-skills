@@ -9,11 +9,17 @@ Turns a natural-language PRD into `tasks.json`. Writes no code — this is a pur
 planning pass. See `references/tasks-schema.md` in the task-loop-skills package for the
 exact schema.
 
-## Step 0 — determine which mode you're in
+## Step 0 — determine which mode you're in, and where this PRD came from
 Check whether `tasks.json` already exists in the project.
 - **Doesn't exist** → first-round planning (see below).
 - **Exists** → subsequent-round planning (see below). Determine the next run number by
   taking the highest `run` value already present in `tasks.json` and adding 1.
+
+Then determine `source` for every task you're about to create: if the PRD file opens
+with the `<!-- generated-by: repo-audit -->` marker, this round's tasks get
+`source: "repo_audit"`; otherwise `source: "user_prd"`. Detect this from the marker in
+the file itself, not from anything said earlier in the conversation — this skill may be
+invoked fresh with no memory of how the PRD was produced.
 
 ## First-round planning
 1. Read the PRD in full before writing anything.
@@ -26,8 +32,16 @@ Check whether `tasks.json` already exists in the project.
    restatement of the title. "Handle errors gracefully" is not acceptance criteria.
    "Missing `title` field returns 400 with `{error: 'title is required'}`" is.
 5. Assign ids `R1-T1`, `R1-T2`, ... in the order you'd want them attempted.
-6. Write `tasks.json` with all tasks at `status: "todo"`, `supersedes: null`, `run: 1`.
-7. Stop. Print the task list for the user to review before anything executes.
+6. Write `tasks.json` with all tasks at `status: "proposed"`, `supersedes: null`, `run: 1`,
+   `source` per Step 0, and `rationale` filled in when the "why" isn't obvious from the
+   title (near-mandatory for `repo_audit`-sourced tasks; `null` is fine for a
+   self-explanatory user-requested feature).
+7. Stop this pass here — do not continue into `task-approval` yourself, even in the
+   same conversation or the same interactive session. Print the task list for the user,
+   and tell them to run the `task-approval` skill (or `taskloop approve`) themselves,
+   as a separate, later action. Nothing in this list is eligible for
+   `test-writer`/`implementer` until each task is explicitly approved or rejected by
+   the human, in that separate pass.
 
 ## Subsequent-round planning (a new PRD, tasks.json already has history)
 1. Read the new PRD, the existing `tasks.json` in full, and `progress.md` if present —
@@ -47,11 +61,15 @@ Check whether `tasks.json` already exists in the project.
      the new PRD that drives the change.
    - Flag this prominently in your summary to the user — this is the one thing they
      must approve before the loop runs, not something to bury in a long task list.
-5. Assign ids `R<n>-T1`, `R<n>-T2`, ... continuing the numbering scheme, `run: <n>`.
+5. Assign ids `R<n>-T1`, `R<n>-T2`, ... continuing the numbering scheme, `run: <n>`, each
+   at `status: "proposed"`, with `source`/`rationale` set per Step 0.
 6. Append the new tasks to the existing `tasks.json` array — never remove or renumber
    the tasks from earlier rounds.
-7. Stop. Print the new tasks, with any `supersedes` flags called out separately and
-   clearly from the rest, for the user to review.
+7. Stop this pass here — same as first-round planning, do not continue into
+   `task-approval` yourself. Print the new tasks, with any `supersedes` flags called
+   out separately and clearly from the rest, for the user to review, and tell them to
+   run the `task-approval` skill (or `taskloop approve`) themselves, as a separate,
+   later action — every new task starts `proposed` regardless of round.
 
 ## Sizing guidance (applies to both modes)
 - If a task's acceptance criteria has more than ~3 distinct checkable conditions,
@@ -67,5 +85,12 @@ Check whether `tasks.json` already exists in the project.
 - Never write or modify implementation code.
 - Never write or modify test files — that's `test-writer`'s job, and it happens per-task
   during the loop, not during planning.
+- Never write a new task with any status other than `"proposed"` — approval is
+  `task-approval`'s job, not this skill's, even when the requirement seems obviously
+  good (e.g. an uncontroversial repo-audit finding).
+- Never invoke `task-approval`, `test-writer`, or `implementer` yourself after writing
+  `tasks.json`, even if the same session or conversation would let you continue
+  immediately. Planning stops at the printed, `"proposed"` task list — always a hard
+  stop, never a chained action.
 - Never mark a task `done` — only `implementer` does that, and only after verification.
 - Never silently overwrite a conflict rather than flagging it with `supersedes`.

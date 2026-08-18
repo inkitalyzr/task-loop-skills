@@ -6,8 +6,42 @@
 set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_DIR="$(pwd)"
+CLAUDE_BIN="${TASKLOOP_CLAUDE_BIN:-claude}"
 SUBCOMMAND="${1:-}"
 shift || true
+
+# Prompts y/N on the real terminal. Declines automatically (no hang) if stdin/stdout
+# aren't attached to one -- e.g. run from a script or CI.
+confirm() {
+  if [[ ! -t 0 || ! -t 1 ]]; then
+    return 1
+  fi
+  local reply
+  read -r -p "$1 [y/N] " reply </dev/tty
+  [[ "$reply" =~ ^[Yy]$ ]]
+}
+
+# run_or_print <description> -- <command...>
+# Prints the exact command for transparency, then asks before actually running it.
+# Falls back to print-only if the user declines, the shell isn't interactive, or
+# $CLAUDE_BIN isn't on PATH -- the old copy/paste workflow always still works.
+run_or_print() {
+  local desc="$1"; shift
+  echo "$desc"
+  echo
+  printf '  %s\n' "$(printf '%q ' "$@")"
+  echo
+  if ! command -v "$CLAUDE_BIN" >/dev/null 2>&1; then
+    echo "('$CLAUDE_BIN' not found on PATH -- copy the command above into your coding agent CLI.)"
+    return 1
+  fi
+  if confirm "Run this now?"; then
+    "$@"
+    return $?
+  fi
+  echo "Not running automatically -- copy the command above into your coding agent CLI when ready."
+  return 1
+}
 
 usage() {
   cat <<EOF
@@ -15,8 +49,15 @@ Usage: taskloop <command> [options]
 
 Commands:
   init              Run the stack-profile skill to write project.config.json
-  plan              Run the prd-to-tasks skill against PRD.md (or PRD-<n>.md for
-                    later rounds) to write/append to tasks.json. Stops for your review.
+  plan [file.md]    Run the prd-to-tasks skill against file.md (or PRD.md by default,
+                    or PRD-<n>.md for later rounds) to write/append proposed tasks to
+                    tasks.json. Stops for your review -- nothing runs until approved.
+  plan --audit      Run the repo-audit skill instead: scans this codebase for UX,
+                    code-cleanliness, and efficiency improvements and drafts
+                    PRD-audit.md for you to review before planning tasks from it.
+  approve           Run the task-approval skill: walks through every "proposed" task
+                    in tasks.json and records an explicit approve/deny decision on
+                    each. Only approved (now "todo") tasks are eligible for run/resume.
   run [--max N]     Start the loop. Auto-detects the run number from tasks.json.
                     Default max iterations: 30.
   resume [--max N]  Same as run — safe to call again after resolving a needs_review
@@ -24,10 +65,11 @@ Commands:
   report [--run N]  Run the reporter skill for the given run (default: latest).
   dashboard         Print instructions for serving the visibility dashboard.
 
-Each command (other than run/resume/dashboard) prints the exact prompt to hand to
-your coding agent CLI -- this script does not call the agent directly for
-init/plan/report, since those are single-shot planning/reporting passes you should
-review, not an unattended loop.
+init/plan/approve/report each print the exact command they're about to run, then ask
+before actually running it -- decline (or run non-interactively, or without $CLAUDE_BIN
+on PATH) and it just prints the command for you to copy/paste instead, same as before.
+run/resume always run the loop directly, no prompt -- that's what starting the loop
+means.
 EOF
 }
 
@@ -40,25 +82,45 @@ require_file() {
 
 case "$SUBCOMMAND" in
   init)
-    echo "Run this with your coding agent CLI, from $PROJECT_DIR:"
-    echo
-    echo '  claude -p "Use the stack-profile skill to detect this project'"'"'s' \
-         'stack and write project.config.json." --dangerously-skip-permissions'
+    run_or_print "About to run stack-profile, from $PROJECT_DIR:" \
+      "$CLAUDE_BIN" -p "Use the stack-profile skill to detect this project's stack and write project.config.json." --dangerously-skip-permissions
     echo
     echo "Then review project.config.json before continuing, especially test_cmd."
     ;;
 
   plan)
-    prd_file="${1:-PRD.md}"
+    prd_file="${1:-}"
+    if [[ "$prd_file" == "--audit" ]]; then
+      run_or_print "About to run repo-audit, from $PROJECT_DIR:" \
+        "$CLAUDE_BIN" -p "Use the repo-audit skill to scan this repo for UX, code-cleanliness, and efficiency improvements and draft PRD-audit.md." --dangerously-skip-permissions
+      echo
+      echo "Review PRD-audit.md, then run 'taskloop plan PRD-audit.md' to continue."
+      exit 0
+    fi
+    if [[ -z "$prd_file" ]]; then
+      prd_file="PRD.md"
+      if [[ ! -f "$prd_file" ]]; then
+        echo "No PRD.md found. Choose one:"
+        echo "  taskloop plan <your-file>.md   -- use your own PRD"
+        echo "  taskloop plan --audit          -- scan the repo and draft one"
+        exit 1
+      fi
+    fi
     require_file "$prd_file" "Point taskloop at your PRD, e.g. 'taskloop plan PRD.md'."
-    echo "Run this with your coding agent CLI, from $PROJECT_DIR:"
-    echo
-    echo "  claude -p \"Use the prd-to-tasks skill on $prd_file to write or append to" \
-         "tasks.json. If tasks.json already exists, treat this as a new round and" \
-         "follow the subsequent-round planning steps.\" --dangerously-skip-permissions"
+    run_or_print "About to run prd-to-tasks on $prd_file, from $PROJECT_DIR:" \
+      "$CLAUDE_BIN" -p "Use the prd-to-tasks skill on $prd_file to write or append proposed tasks to tasks.json. If tasks.json already exists, treat this as a new round and follow the subsequent-round planning steps." --dangerously-skip-permissions
     echo
     echo "Review the resulting tasks.json -- especially any 'supersedes' flags --"
-    echo "before running 'taskloop run'."
+    echo "then run 'taskloop approve' before 'taskloop run'. New tasks start"
+    echo "'proposed' and won't run until explicitly approved."
+    ;;
+
+  approve)
+    require_file "tasks.json" "Run 'taskloop plan' first."
+    run_or_print "About to start an interactive session (not -p -- this is a back-and-forth review, not a one-shot pass), from $PROJECT_DIR:" \
+      "$CLAUDE_BIN" "Use the task-approval skill to review all \"proposed\" tasks in tasks.json."
+    echo
+    echo "Only tasks you approve become 'todo' and eligible for 'taskloop run'."
     ;;
 
   run|resume)
@@ -97,11 +159,8 @@ tasks = json.load(open('tasks.json'))
 print(max((t.get('run', 1) for t in tasks), default=1))
 ")"
     fi
-    echo "Run this with your coding agent CLI, from $PROJECT_DIR:"
-    echo
-    echo "  claude -p \"Use the reporter skill to generate the audit report for run" \
-         "$run_num. Write it to reports/report-run-$run_num.md.\"" \
-         "--dangerously-skip-permissions"
+    run_or_print "About to run the reporter skill for run $run_num, from $PROJECT_DIR:" \
+      "$CLAUDE_BIN" -p "Use the reporter skill to generate the audit report for run $run_num. Write it to reports/report-run-$run_num.md." --dangerously-skip-permissions
     ;;
 
   dashboard)

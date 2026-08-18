@@ -28,7 +28,8 @@ for t in tasks:
     counts[t["status"]] = counts.get(t["status"], 0) + 1
 out = {
     "run": int(run_num),
-    "state": state,  # running | idle | complete | stopped_needs_review | stopped_blocked | stopped_mismatch | stopped_max_iterations
+    "state": state,  # running | idle | complete | stopped_needs_review | stopped_blocked |
+                     # stopped_mismatch | stopped_error | stopped_max_iterations | stopped_needs_approval
     "iteration": int(iteration),
     "tasks_total_all_runs": len(tasks),
     "tasks_in_this_run": len(run_tasks),
@@ -49,9 +50,13 @@ tasks = json.load(open(os.path.join(project_dir, "tasks.json")))
 candidates = [t for t in tasks if t["status"] in ("todo", "test_written")]
 if not candidates:
     blocked = [t for t in tasks if t["status"] in ("needs_review", "blocked")]
-    print(json.dumps({"task": None, "pending_review_count": len(blocked)}))
+    proposed = [t for t in tasks if t["status"] == "proposed"]
+    # needs_review/blocked takes precedence: a human already mid-review on those
+    # shouldn't be told to go run approval instead.
+    pending_approval = 0 if blocked else len(proposed)
+    print(json.dumps({"task": None, "pending_review_count": len(blocked), "pending_approval_count": pending_approval}))
 else:
-    print(json.dumps({"task": candidates[0], "pending_review_count": 0}))
+    print(json.dumps({"task": candidates[0], "pending_review_count": 0, "pending_approval_count": 0}))
 PYEOF
 }
 
@@ -65,12 +70,18 @@ while (( iteration < MAX_ITERATIONS )); do
   pick_result="$(pick_task)"
   task_json="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(json.dumps(d['task']))" "$pick_result")"
   pending_review="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['pending_review_count'])" "$pick_result")"
+  pending_approval="$(python3 -c "import json,sys; d=json.loads(sys.argv[1]); print(d['pending_approval_count'])" "$pick_result")"
 
   if [[ "$task_json" == "null" ]]; then
     if [[ "$pending_review" -gt 0 ]]; then
       write_status "$iteration" "stopped_needs_review"
       echo "Stopped: no runnable tasks left, but $pending_review task(s) need human review (needs_review/blocked). See tasks.json."
       exit 3
+    fi
+    if [[ "$pending_approval" -gt 0 ]]; then
+      write_status "$iteration" "stopped_needs_approval"
+      echo "Stopped: no runnable tasks left, but $pending_approval task(s) are still 'proposed' and awaiting human approval. Run 'taskloop approve'."
+      exit 5
     fi
     write_status "$iteration" "complete"
     echo "Run $RUN_NUM complete: all tasks done. Run the reporter skill for the audit report."
