@@ -3,7 +3,7 @@
 # install.sh - one-command installer for task-loop.
 #
 # What this does:
-#   1. Copies all five task-loop skills into Claude Code's skills directory,
+#   1. Copies all seven task-loop skills into Claude Code's skills directory,
 #      so they don't have to be downloaded or placed by hand one at a time.
 #   2. Copies the shared reference files each skill depends on alongside them.
 #   3. Copies the orchestrator scripts (taskloop, ralph.sh, verify.sh, etc.)
@@ -23,7 +23,7 @@ SKILLS_SRC="$REPO_ROOT"
 CLAUDE_SKILLS_DIR="$HOME/.claude/skills"
 BIN_DIR="$HOME/.local/bin"
 
-SKILLS=(stack-profile prd-to-tasks test-writer implementer reporter)
+SKILLS=(stack-profile repo-audit prd-to-tasks task-approval test-writer implementer reporter)
 
 echo "Installing task-loop..."
 echo
@@ -92,5 +92,4 @@ echo
 echo "Done. Next steps:"
 echo "  1. Edit $BIN_DIR/run_agent.sh and replace the stub with your real"
 echo "     Claude Code invocation."
-echo "  2. From any project: taskloop init"
 echo "  2. From any project: taskloop init"
