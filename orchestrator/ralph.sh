@@ -60,10 +60,23 @@ else:
 PYEOF
 }
 
-write_status 0 "idle"
-iteration=0
+# Continue numbering from whatever's already logged in this run, rather than
+# always restarting at 1 and overwriting the iteration that caused a prior stop.
+existing_max=0
+for f in "$LOG_DIR"/iteration-*.json; do
+  [[ -e "$f" ]] || continue
+  n=$(basename "$f" .json)
+  n=${n#iteration-}
+  n=$((10#$n))  # force base-10, avoids octal misparse on e.g. "008"
+  (( n > existing_max )) && existing_max=$n
+done
 
-while (( iteration < MAX_ITERATIONS )); do
+iteration=$existing_max
+local_count=0
+write_status "$iteration" "idle"
+
+while (( local_count < MAX_ITERATIONS )); do
+  local_count=$((local_count + 1))
   iteration=$((iteration + 1))
   iter_id=$(printf "%03d" "$iteration")
 
